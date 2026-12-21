@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Wearesho\Delivery\Yii2;
 
+use Horat1us\Yii\Queue\Dispatcher;
 use Wearesho\Delivery as D;
 use Wearesho\Delivery\History\Item;
 use Wearesho\Delivery\History\ReceiptOutcome as Outcome;
@@ -15,15 +16,34 @@ final class Repository implements D\History\RepositoryInterface
     private const ITEM = <<<'SQL'
         SELECT a.*, r.request_id, r.claimed_at
         FROM delivery_attempt a JOIN delivery_request r ON r.id = a.work_id
-        WHERE r.claimed_at IS NOT NULL AND
+        WHERE
         SQL;
 
     public readonly Connection $db;
     private ?int $workId = null;
 
-    public function __construct(?Connection $db = null)
-    {
+    public function __construct(
+        ?Connection $db = null,
+        private readonly ?Dispatcher $events = null,
+    ) {
         $this->db = $db ?? \Yii::$app->db;
+    }
+
+    /** Always called under the same writer transaction and lock as the history change. */
+    private function transition(string $attemptId, ?D\Status $previous, D\Status $current): void
+    {
+        $event = D\StatusChanged::between($attemptId, $previous, $current);
+        if ($event === null) {
+            return;
+        }
+        $this->db->createCommand()->insert('delivery_status_event', [
+            'event_id' => $event->eventId,
+            'attempt_id' => $attemptId,
+            'previous_status' => $previous?->value,
+            'current_status' => $current->value,
+            'occurred_at' => Codec::time($event->occurredAt),
+        ])->execute();
+        $this->events?->push(new Queue\EventJob($attemptId), $this->db);
     }
 
     private function outsideTransaction(): void
@@ -64,6 +84,9 @@ final class Repository implements D\History\RepositoryInterface
             if ($rows !== 1) {
                 throw new D\DuplicateClaimException('Work already claimed');
             }
+            foreach ($request->attempts as $attempt) {
+                $this->transition($attempt->id, D\Status::Queued, D\Status::Processing);
+            }
         });
     }
 
@@ -102,6 +125,7 @@ final class Repository implements D\History\RepositoryInterface
                             ]),
                         ],
                     )->execute();
+                    $this->transition($attempt->id, null, $claim ? D\Status::Processing : D\Status::Queued);
                 }
                 return (int)$work;
             });
@@ -162,10 +186,14 @@ final class Repository implements D\History\RepositoryInterface
     public function record(D\SubmissionResult $result): void
     {
         $item = $this->get($result->attemptId) ?? throw new \LogicException('Unclaimed attempt');
+        if ($item->claimedAt === null) {
+            throw new \LogicException('Cannot record before worker claim');
+        }
         $this->locked($item->scope, function () use ($result) {
             $affected = $this->db->createCommand(
                 'UPDATE delivery_attempt SET result = :result, gateway_id = :gateway, recorded_at = clock_timestamp()
-                 WHERE id = :id AND result IS NULL',
+                 FROM delivery_request r WHERE delivery_attempt.id = :id AND delivery_attempt.result IS NULL
+                 AND r.id = delivery_attempt.work_id AND r.claimed_at IS NOT NULL',
                 [
                     ':id' => $result->attemptId, ':gateway' => $result->gatewayId,
                     ':result' => Codec::encode([
@@ -177,6 +205,7 @@ final class Repository implements D\History\RepositoryInterface
             if ($affected !== 1) {
                 throw new \LogicException('Submission already recorded');
             }
+            $this->transition($result->attemptId, D\Status::Processing, D\Status::fromEvidence($result));
         });
     }
 
@@ -225,6 +254,7 @@ final class Repository implements D\History\RepositoryInterface
             $result = $item instanceof Item ? $item->project($receipt) : $item;
             if ($result instanceof Item) {
                 $this->saveProjection($result);
+                $this->transition($item->attempt->id, $item->status(), $result->status());
                 $result = Outcome::Applied;
             }
             $this->db->createCommand(
@@ -257,7 +287,8 @@ final class Repository implements D\History\RepositoryInterface
     private function resolve(D\Reference $ref): Item|Outcome
     {
         $rows = $this->db->createCommand(
-            self::ITEM . ' a.provider = :p AND a.account = :a AND (a.client_id = :client OR a.gateway_id = :gateway)',
+            self::ITEM . ' r.claimed_at IS NOT NULL AND a.provider = :p AND a.account = :a
+                AND (a.client_id = :client OR a.gateway_id = :gateway)',
             [
                 ':p' => $ref->scope->provider, ':a' => $ref->scope->account,
                 ':client' => $ref->clientId, ':gateway' => $ref->gatewayId,

@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "169be1006b32fb95a77c9593ba80a65e",
+    "content-hash": "f58a5d7c167d40b2dc1e37dd52913981",
     "packages": [
         {
             "name": "cebe/markdown",
@@ -221,21 +221,73 @@
             "time": "2026-10-25T19:26:28+00:00"
         },
         {
+            "name": "psr/event-dispatcher",
+            "version": "1.0.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/php-fig/event-dispatcher.git",
+                "reference": "dbefd12671e8a14ec7f180cab83036ed26714bb0"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/php-fig/event-dispatcher/zipball/dbefd12671e8a14ec7f180cab83036ed26714bb0",
+                "reference": "dbefd12671e8a14ec7f180cab83036ed26714bb0",
+                "shasum": ""
+            },
+            "require": {
+                "php": ">=7.2.0"
+            },
+            "type": "library",
+            "extra": {
+                "branch-alias": {
+                    "dev-master": "1.0.x-dev"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Psr\\EventDispatcher\\": "src/"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "MIT"
+            ],
+            "authors": [
+                {
+                    "name": "PHP-FIG",
+                    "homepage": "http://www.php-fig.org/"
+                }
+            ],
+            "description": "Standard interfaces for event handling.",
+            "keywords": [
+                "events",
+                "psr",
+                "psr-14"
+            ],
+            "support": {
+                "issues": "https://github.com/php-fig/event-dispatcher/issues",
+                "source": "https://github.com/php-fig/event-dispatcher/tree/1.0.0"
+            },
+            "time": "2019-01-08T18:20:26+00:00",
+            "published-time": "2019-03-25T15:31:44+00:00"
+        },
+        {
             "name": "wearesho-team/message-delivery",
             "version": "dev-feat/delivery-receipts",
             "source": {
                 "type": "git",
                 "url": "https://github.com/wearesho-team/message-delivery.git",
-                "reference": "b41450ebaf361b3f4ef2438d2fe30c366c5feb05"
+                "reference": "62b10a9c7b33e21c31ecb63c0215099337069a07"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/wearesho-team/message-delivery/zipball/b41450ebaf361b3f4ef2438d2fe30c366c5feb05",
-                "reference": "b41450ebaf361b3f4ef2438d2fe30c366c5feb05",
+                "url": "https://api.github.com/repos/wearesho-team/message-delivery/zipball/62b10a9c7b33e21c31ecb63c0215099337069a07",
+                "reference": "62b10a9c7b33e21c31ecb63c0215099337069a07",
                 "shasum": ""
             },
             "require": {
-                "php": ">=8.4"
+                "php": ">=8.4",
+                "psr/event-dispatcher": "^1.0"
             },
             "require-dev": {
                 "phpunit/phpunit": "^13.4",
@@ -267,8 +319,8 @@
                 "issues": "https://github.com/wearesho-team/message-delivery/issues",
                 "source": "https://github.com/wearesho-team/message-delivery/tree/feat/delivery-receipts"
             },
-            "time": "2026-12-20T23:33:42+00:00",
-            "published-time": "2026-12-20T23:33:47+00:00"
+            "time": "2026-12-21T00:47:20+00:00",
+            "published-time": "2026-12-21T00:47:26+00:00"
         },
         {
             "name": "yiisoft/yii2",

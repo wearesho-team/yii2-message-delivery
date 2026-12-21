@@ -11,6 +11,11 @@ PHP 8.4+, Yii 2.0 and PostgreSQL are required.
 Read [the 4.0 upgrade guide](UPGRADE.md) for breaking changes, migrations, adapter
 registration, synchronous sends, queue recovery and receipt replay.
 
+For ordinary SMS bind `Wearesho\Delivery\SenderInterface` to the core sender or
+[queued sender](src/Queue/Sender.php). Both return the same immutable status
+snapshots. [Configure status events](UPGRADE.md#status-events) to deliver
+PSR-14 transitions independently from outbound messages.
+
 For development, install locked dependencies, configure the isolated PostgreSQL
 test database with the `DB_*` variables in `phpunit.xml` and run `composer lint`,
 `composer test-pgsql` and `composer cover`. Tests create and drop package tables.

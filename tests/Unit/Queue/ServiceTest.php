@@ -43,6 +43,101 @@ final class ServiceTest extends Y\Tests\TestCase
         return new D\Request($scope ?? $this->scope, 'op-' . $id, new D\Attempt($id, $message, 'client-' . $id));
     }
 
+    public function testBothSendersAndQueuedHistoryBeforeAndAfterClaim(): void
+    {
+        $message = new D\Message('Hello', '+12025550101');
+        $adapter = new D\StubService($this->scope);
+        $queue = $this->queue($adapter);
+        $queued = new Y\Queue\Sender($queue, $this->scope);
+        $sync = new D\Sender($adapter, $this->repo);
+        $call = static fn(D\SenderInterface $sender) => $sender->send($message);
+        self::assertSame(D\Status::Accepted, $call($sync)->status);
+        self::assertSame([], $queued->batch([]));
+        $outer = $this->repo->db->beginTransaction();
+        $result = $call($queued);
+        self::assertSame(D\Status::Queued, $result->status);
+        self::assertNull($result->submission);
+        self::assertSame([], $this->jobs);
+        $id = $result->attemptId;
+        self::assertEquals($result, $this->repo->get($id)->dispatch());
+        self::assertNull($this->repo->get($id)->claimedAt);
+        $outer->rollBack();
+        self::assertNull($this->repo->get($id));
+        self::assertSame([], $this->jobs);
+        $outer = $this->repo->db->beginTransaction();
+        $result = $call($queued);
+        $id = $result->attemptId;
+        $outer->commit();
+        self::assertCount(1, $this->jobs);
+        try {
+            $this->repo->record(new D\SubmissionResult($id, D\SubmissionStatus::Accepted));
+            self::fail('Premature submission recorded');
+        } catch (\LogicException) {
+            self::assertNull($this->repo->get($id)->result);
+        }
+        $this->jobs[0]->execute(null);
+        $this->jobs[0]->execute(null);
+        self::assertSame(D\Status::Queued, $result->status);
+        self::assertSame(D\Status::Accepted, $this->repo->get($id)->dispatch()->status);
+        self::assertSame('stub-' . $id, $this->repo->get($id)->gatewayId);
+    }
+
+    public function testSplitPlanIsPersistedAndNeverReplannedByWorkers(): void
+    {
+        $adapter = $this->createMock(D\RequestPlannerInterface::class);
+        $adapter->method('scope')->willReturn($this->scope);
+        $adapter->expects(self::once())->method('planRequests')->willReturnCallback(fn($a) => [
+            new D\Request($this->scope, 'first', $a[2], $a[0]),
+            new D\Request($this->scope, 'second', $a[1]),
+        ]);
+        $adapter->expects(self::exactly(2))->method('submit')->willReturnCallback(function ($request) {
+            $results = [];
+            foreach ($request->attempts as $a) {
+                self::assertSame(D\Status::Processing, $this->repo->get($a->id)->status());
+                $results[] = new D\SubmissionResult($a->id, D\SubmissionStatus::Accepted, $request->id);
+            }
+            return $results;
+        });
+        $sender = new Y\Queue\Sender($this->queue($adapter), $this->scope);
+        $messages = array_map(fn($i) => new D\Message("Text $i", 'recipient'), [1, 2, 3]);
+        $results = $sender->batch($messages);
+        self::assertCount(2, $this->jobs);
+        self::assertCount(3, $results);
+        foreach (array_reverse($this->jobs) as $job) {
+            $job->execute(null);
+            $job->execute(null);
+        }
+        foreach (['first', 'second', 'first'] as $i => $requestId) {
+            $item = $this->repo->get($results[$i]->attemptId);
+            self::assertSame($messages[$i]->getText(), $item->attempt->message->getText());
+            self::assertSame($requestId, $item->requestId);
+            self::assertSame($requestId, $item->gatewayId);
+        }
+    }
+
+    public function testLaterReservationFailureRollsBackAllEarlierChunks(): void
+    {
+        $this->repo->claim($this->request());
+        $adapter = $this->createStub(D\RequestPlannerInterface::class);
+        $adapter->method('scope')->willReturn($this->scope);
+        $adapter->method('planRequests')->willReturnCallback(fn($a) => [
+            new D\Request($this->scope, 'fresh', $a[0]),
+            new D\Request($this->scope, 'op-a', $a[1]),
+        ]);
+        $sender = new Y\Queue\Sender($this->queue($adapter), $this->scope);
+        $outer = $this->repo->db->beginTransaction();
+        try {
+            $sender->batch([new D\Message('A', 'one'), new D\Message('B', 'two')]);
+            self::fail('Ready work conflict missed');
+        } catch (D\DuplicateClaimException) {
+            self::assertSame([], $this->repo->ready());
+        }
+        $outer->commit();
+        self::assertSame([], $this->jobs);
+        self::assertSame(1, (int)$this->repo->db->createCommand('SELECT count(*) FROM delivery_status_event')
+            ->queryScalar());
+    }
+
     public function testCommitPublishesOnlyIdAndDuplicateJobsDoNotSendTwice(): void
     {
         $request = $this->request();
@@ -58,7 +153,7 @@ final class ServiceTest extends Y\Tests\TestCase
         $transaction = $this->repo->db->beginTransaction();
         $id = $queue->enqueue($request);
         self::assertSame([], $this->jobs);
-        self::assertNull($this->repo->get('a'));
+        self::assertSame(D\Status::Queued, $this->repo->get('a')->status());
         $transaction->commit();
         self::assertCount(1, $this->jobs);
         self::assertSame(['id' => $id], (array)$this->jobs[0]);

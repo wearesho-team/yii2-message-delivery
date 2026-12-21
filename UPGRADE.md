@@ -6,12 +6,13 @@ Upgrade all consumers of the core interfaces together. Keep the 3.x adapter for 
 
 ## Migrate history
 
-1. Drain jobs serialized by 3.x with the previous worker code. Jobs in 4.0 contain
-   only a numeric work ID. The old queue item and sync-option contracts are removed.
+1. Drain jobs serialized by 3.x with the previous worker code. Outbound jobs in
+   4.0 carry only a numeric work ID. Event jobs carry an attempt ID. The old queue item and sync-option contracts are removed.
 2. Require PostgreSQL (tested on 14), `pdo_pgsql` and `pgsql`. Configure
    `Wearesho\Delivery\Yii2\Bootstrap` on the console application and run Yii
-   migrations. The new migration creates `delivery_request`, `delivery_attempt`
-   and `delivery_event`. Rolling it back drops **all** new work and reports.
+   migrations. The first new migration creates `delivery_request`, `delivery_attempt`
+   and `delivery_event`. The second adds `delivery_status_event` for
+   status transitions. Rolling back drops **all** new work, events and reports.
 3. Keep the 3.x `message_delivery_history` table. Use `HistoryItem::find()` for
    historical queries, including null or shared external IDs. Avoid writing to
    it or converting ambiguous records automatically. The new repository reads
@@ -22,7 +23,39 @@ Upgrade all consumers of the core interfaces together. Keep the 3.x adapter for 
    second attempt needs its own request and attempt IDs. A transport exception
    or Unknown outcome cannot establish whether the provider accepted a send.
 
-## Synchronous submission
+## Ordinary SMS
+
+Use the same consumer for each account or provider. Select its adapter in DI.
+For AlphaSMS configure a shared numeric ID allocator. Other adapters prepare
+their own keys. Bind `D\SenderInterface` once for the required mode.
+
+```php
+use Wearesho\Delivery as D;
+use Wearesho\Delivery\Yii2 as Y;
+
+$repository = new Y\Repository(Yii::$app->db);
+$sender = new D\Sender($adapter, $repository);
+Yii::$container->setSingleton(D\SenderInterface::class, $sender);
+
+function notify(D\SenderInterface $sender, D\Message $one, D\Message $two): array
+{
+    $result = $sender->send(new D\Message('Hello', '+12025550101'));
+    $results = $sender->batch([$one, $two]);
+    return [$result, ...$results];
+}
+```
+
+Each call snapshots admission or submission. Results follow input order even
+across different requests. Read `$repository->get($result->attemptId)?->dispatch()`
+for a fresh snapshot. Only expose the result after checking the trusted account
+and authorization. Use `$result->status->stage()` for Dispatch, Submission or
+Delivery. Accepted confirms intake. Delivered and Read confirm delivery.
+Processing without a result requires reconciliation. Never resend based on
+Unknown or repeat a batch after an ambiguous error. A synchronous
+`SubmissionInterrupted` carries input-ordered IDs and the positions of finished,
+interrupted and unstarted work.
+
+## Low-level synchronous submission
 
 ```php
 use Wearesho\Delivery as D;
@@ -88,6 +121,22 @@ Yii::$container->setSingleton(Y\Queue\Service::class, $queue);
 $workId = Yii::$app->db->transaction(static fn() => $queue->enqueue($request));
 ```
 
+For the portable API bind the queue implementation instead of the synchronous one.
+
+```php
+$sender = new Y\Queue\Sender($queue, $adapter->scope());
+Yii::$container->setSingleton(D\SenderInterface::class, $sender);
+$results = Yii::$app->db->transaction(static fn() => $sender->batch([$one, $two]));
+```
+
+Queue admission preflights every chunk, reserves the entire batch in a single
+transaction and returns Queued with a null submission for each attempt. Inside
+an outer transaction, results and visible queued rows are provisional. Rollback
+cancels the work. On commit workers reuse the exact snapshots and IDs.
+Receipt matching excludes queued work. Reports that arrive during processing
+cannot advance the state until a submission has been recorded. Replay these
+reports after recording, even when the outcome was Unknown.
+
 The work ID acknowledges local admission only. The dispatcher defers publication
 until the outer commit on this database connection. A rollback removes the work.
 The worker rereads committed state, so even a job published after a savepoint
@@ -100,3 +149,46 @@ It returns ready IDs in order. Continue with the last returned ID, then start a 
 sweep from zero later. Repeated publication is safe. Claimed work is excluded
 even after a worker crash. Reconcile such work with provider evidence before any
 manual retry.
+
+## Status events
+
+The outbox stores one row per effective transition alongside each write. Initial
+states are Queued or Processing. Delivery reports from webhooks, replay and
+polling share the same projection. An updated timestamp alone emits nothing.
+The original submission remains available after later evidence changes status.
+
+Use the same configured repository for every producer, including workers,
+callback handlers and polling. Register the event worker in the queue process.
+The dispatcher below enqueues wakeups. The application's PSR-14 dispatcher
+invokes listeners synchronously inside the event worker.
+
+```php
+$dispatcher = Yii::$container->get(\Horat1us\Yii\Queue\Dispatcher::class);
+$db = Yii::$app->db;
+$repository = new Y\Repository($db, events: $dispatcher);
+Yii::$container->setSingleton(Y\Repository::class, $repository);
+Yii::$container->setSingleton(D\History\RepositoryInterface::class, $repository);
+$queue = new Y\Queue\Service($repository, new Y\Registry($adapter), $dispatcher);
+Yii::$container->setSingleton(Y\Queue\Service::class, $queue);
+$listeners = Yii::$container->get(\Psr\EventDispatcher\EventDispatcherInterface::class);
+$worker = new Y\EventWorker($db, $listeners);
+Yii::$container->setSingleton(Y\EventWorker::class, $worker);
+```
+
+Provide your own [PSR-14](https://www.php-fig.org/psr/psr-14/) implementation.
+Use an asynchronous queue. Without a configured event dispatcher on the repository,
+transitions still accumulate in PostgreSQL for explicit draining or republication.
+Run two independent recovery sweeps. Use `$queue->republish($after, $limit)`
+for ready messages and `$worker->republish($dispatcher, $after, $limit)` for
+pending status events. Keep separate cursors. Resume each page after its last ID
+and restart each sweep at zero. Without a queue, call `$worker->run($attemptId)`
+for pending attempts directly.
+
+Event jobs drain in order per attempt. Each event holds a row lock for the
+duration of its listener calls. Keep handlers brief. Throwing rolls back the
+acknowledgement and leaves the same event at the head for retry. Retry the event
+job independently of the outbound message. Delivery is at least once. Make
+each listener idempotent by recording its name and `StatusChanged::$eventId`
+with its effects, or pass that key to the external system. A previous listener
+may already have succeeded. Never infer global ordering from occurrence times.
+Set a retention policy for acknowledged events. Keep pending rows for recovery.

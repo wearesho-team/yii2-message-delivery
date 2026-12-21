@@ -22,7 +22,7 @@
     "ext-pdo_pgsql": "*",
     "ext-pgsql": "*",
     "horat1us/yii2-migration-bootstrap": "^1.4",
-    "wearesho-team/message-delivery": "dev-feat/delivery-receipts#b41450ebaf361b3f4ef2438d2fe30c366c5feb05",
+    "wearesho-team/message-delivery": "dev-feat/delivery-receipts#62b10a9c7b33e21c31ecb63c0215099337069a07",
     "yiisoft/yii2": "^2.0.54"
   },
   "autoload": {

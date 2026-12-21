@@ -73,7 +73,7 @@ final class Codec
             $scope,
             $row['request_id'],
             self::attempt($row),
-            new DateTimeImmutable($row['claimed_at']),
+            self::date($row['claimed_at']),
             $result === null ? null : new D\SubmissionResult(
                 $row['id'],
                 D\SubmissionStatus::from($result['status']),
