@@ -3,8 +3,8 @@
   "description": "Message Delivery Yii2 Implementation",
   "type": "library",
   "require-dev": {
-    "ext-json": "*",
     "horat1us/yii2-asset-free": "^1.1",
+    "horat1us/yii2-queue-dispatcher": "^1.1",
     "phpunit/phpunit": "^13.4",
     "squizlabs/php_codesniffer": "^4.0",
     "yiisoft/yii2-queue": "^2.3.8"
@@ -19,13 +19,10 @@
   "minimum-stability": "stable",
   "require": {
     "php": ">=8.4",
-    "horat1us/environment-config": "^1.6",
-    "horat1us/yii2-carbon-behavior": "^1.4",
-    "horat1us/yii2-environment-config": "^1.2",
+    "ext-pdo_pgsql": "*",
+    "ext-pgsql": "*",
     "horat1us/yii2-migration-bootstrap": "^1.4",
-    "horat1us/yii2-validation-exception": "^1.2",
-    "nesbot/carbon": "^3.2 || ^2.73",
-    "wearesho-team/message-delivery": "^2.3",
+    "wearesho-team/message-delivery": "dev-feat/delivery-receipts#b41450ebaf361b3f4ef2438d2fe30c366c5feb05",
     "yiisoft/yii2": "^2.0.54"
   },
   "autoload": {
@@ -56,6 +53,6 @@
     "test-pgsql": "./vendor/bin/phpunit"
   },
   "suggest": {
-    "yiisoft/yii2-queue": "Need for Delivery\\Yii\\Queue\\Service"
+    "horat1us/yii2-queue-dispatcher": "Install ^1.1 for optional after-commit queue support"
   }
 }

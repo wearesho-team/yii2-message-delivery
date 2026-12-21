@@ -4,89 +4,34 @@ declare(strict_types=1);
 
 namespace Wearesho\Delivery\Yii2;
 
+use Wearesho\Delivery as D;
 use yii\base;
 use yii\console;
 use yii\di;
-use Wearesho\Delivery;
 
 class Bootstrap extends base\BaseObject implements base\BootstrapInterface
 {
-    public Delivery\ServiceInterface|array|string $service;
-    public Delivery\History\RepositoryInterface|array|string $repository = Repository::class;
-    public Delivery\Batch\ServiceInterface|array|string|null $batchService = null;
+    public D\ServiceInterface|array|string|null $service = null;
+    public D\History\RepositoryInterface|array|string $repository = Repository::class;
 
-    /**
-     * @param base\Application $app
-     * @throws base\InvalidConfigException
-     */
     public function bootstrap($app): void
     {
         $this->configureContainer(\Yii::$container);
-
         if ($app instanceof console\Application) {
-            $migrationsBootstrap = new Migrations\Bootstrap();
-            $migrationsBootstrap->bootstrap($app);
+            (new Migrations\Bootstrap())->bootstrap($app);
         }
     }
 
-    public function configureContainer(
-        di\Container $container
-    ): void {
-        $repository = $this->getRepositoryDefinition($container);
-        if (!is_null($repository)) {
-            $container->setSingleton(
-                Delivery\History\RepositoryInterface::class,
-                $repository
-            );
+    public function configureContainer(di\Container $container): void
+    {
+        if (!$container->has(D\History\RepositoryInterface::class)) {
+            // The container would otherwise auto-create a bare Connection for the optional argument.
+            $definition = $this->repository === Repository::class
+                ? static fn() => new Repository(\Yii::$app->db) : $this->repository;
+            $container->setSingleton(D\History\RepositoryInterface::class, $definition);
         }
-
-        $service = $this->getServiceDefinition($container);
-        if (!is_null($service)) {
-            $container->set(Delivery\ServiceInterface::class, $service);
+        if ($this->service !== null && !$container->has(D\ServiceInterface::class)) {
+            $container->setSingleton(D\ServiceInterface::class, $this->service);
         }
-
-        $batchService = $this->getBatchServiceDefinition($container);
-        if (!is_null($batchService)) {
-            $container->set(Delivery\Batch\ServiceInterface::class, $batchService);
-        }
-    }
-
-    protected function getRepositoryDefinition(
-        di\Container $container
-    ): Delivery\History\RepositoryInterface|array|string|null {
-        if (
-            $container->has(Delivery\History\RepositoryInterface::class)
-            || $container->hasSingleton(Delivery\History\RepositoryInterface::class)
-        ) {
-            return null;
-        }
-        return $this->repository;
-    }
-
-    protected function getServiceDefinition(
-        di\Container $container
-    ): Delivery\Batch\ServiceInterface|array|string|null {
-        if (
-            $container->has(Delivery\ServiceInterface::class)
-            || $container->hasSingleton(Delivery\ServiceInterface::class)
-        ) {
-            return null;
-        }
-
-        return $this->service;
-    }
-
-    protected function getBatchServiceDefinition(
-        di\Container $container
-    ): Delivery\Batch\ServiceInterface|array|string|null {
-        if (
-            empty($this->batchService)
-            || $container->has(Delivery\Batch\ServiceInterface::class)
-            || $container->hasSingleton(Delivery\Batch\ServiceInterface::class)
-        ) {
-            return null;
-        }
-
-        return $this->batchService;
     }
 }

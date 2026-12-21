@@ -44,9 +44,22 @@ class Controller extends console\Controller
         return parent::beforeAction($action);
     }
 
-    public function actionSend(string $recipient): void
-    {
-        /** @noinspection PhpUnhandledExceptionInspection */
-        $this->delivery->send(new Delivery\Message($this->message, $recipient));
+    public function actionSend(
+        string $recipient,
+        string $requestId,
+        string $attemptId,
+        ?string $clientId = null,
+        ?string $recipientKey = null,
+    ): int {
+        $attempt = new Delivery\Attempt(
+            $attemptId,
+            new Delivery\Message($this->message, $recipient),
+            $clientId,
+            $recipientKey,
+        );
+        $repository = \Yii::$container->get(Delivery\History\RepositoryInterface::class);
+        $sender = new Delivery\History\Service($this->delivery, $repository);
+        [$result] = $sender->submit(new Delivery\Request($sender->scope(), $requestId, $attempt));
+        return $result->isAccepted() ? 0 : 1;
     }
 }
