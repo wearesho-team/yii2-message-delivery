@@ -136,10 +136,56 @@ final class StorageTest extends Y\Tests\TestCase
         self::assertNull($this->writer->get((string)$legacy->id));
     }
 
+    public function testWriterRequiredForLocksAndReports(): void
+    {
+        $db = $this->writer->db;
+        $config = ['dsn' => $db->dsn, 'username' => $db->username, 'password' => $db->password];
+        $connection = new class ($config) extends db\Connection {
+            public function getSlave($fallbackToMaster = true)
+            {
+                if ($this->enableSlaves) {
+                    throw new \LogicException('Tried to use a replica');
+                }
+                return parent::getSlave($fallbackToMaster);
+            }
+        };
+        $repo = new Y\Repository($connection);
+        $repo->claim($this->request());
+        self::assertSame(Outcome::Unmatched, $repo->apply($this->report()));
+        $repo->record(new D\SubmissionResult('a', D\SubmissionStatus::Accepted, 'gateway'));
+        self::assertSame(Outcome::Applied, $repo->replay($this->scope, 'event'));
+        self::assertSame(Outcome::Duplicate, $repo->apply($this->report()));
+        self::assertTrue($connection->enableSlaves);
+        $connection->close();
+    }
+
+    public function testAnUnknownSiblingCannotBorrowAnAlreadyBoundId(): void
+    {
+        $message = new D\Message('Hi', 'recipient');
+        $this->writer->claim(new D\Request(
+            $this->scope,
+            'multi',
+            new D\Attempt('a', $message, '001', 'one'),
+            new D\Attempt('b', $message, '002', 'two'),
+        ));
+        $this->writer->record(new D\SubmissionResult('a', D\SubmissionStatus::Accepted, 'gateway'));
+        $this->writer->record(new D\SubmissionResult('b', D\SubmissionStatus::Unknown));
+        $report = new D\DeliveryReceipt(
+            new D\Reference($this->scope, 'gateway', '002', 'two'),
+            'event',
+            D\DeliveryStatus::Delivered,
+            'DELIVRD',
+        );
+        self::assertSame(Outcome::Conflict, $this->writer->apply($report));
+        self::assertNull($this->writer->get('b')->gatewayId);
+        self::assertNull($this->writer->get('a')->receipt);
+    }
+
     public function testDefaultRepositoryUsesApplicationWriter(): void
     {
         (new Y\Bootstrap())->configureContainer(\Yii::$container);
         $repository = \Yii::$container->get(D\History\RepositoryInterface::class);
         self::assertSame(\Yii::$app->db, $repository->db);
+        self::assertSame($repository, \Yii::$container->get(Y\Repository::class));
     }
 }

@@ -36,13 +36,13 @@ final class Repository implements D\History\RepositoryInterface
     /** Serialize all writers for an account, including early events without an attempt row. */
     private function locked(D\Scope $scope, callable $operation): mixed
     {
-        return $this->db->transaction(function () use ($scope, $operation) {
+        return $this->db->useMaster(fn() => $this->db->transaction(function () use ($scope, $operation) {
             $this->db->createCommand(
                 'SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))',
                 [':key' => Codec::encode(['message-delivery', $scope->provider, $scope->account])],
             )->queryScalar();
             return $operation();
-        });
+        }));
     }
 
     public function claim(D\Request $request): void
@@ -80,10 +80,10 @@ final class Repository implements D\History\RepositoryInterface
                 $scope = [':p' => $request->scope->provider, ':a' => $request->scope->account];
                 $work = $this->db->createCommand(
                     'INSERT INTO delivery_request (provider, account, request_id, claimed_at)
-                     VALUES (:p, :a, :request, :at) RETURNING id',
+                     VALUES (:p, :a, :request, CASE WHEN :claim THEN clock_timestamp() END) RETURNING id',
                     $scope + [
                         ':request' => $request->id,
-                        ':at' => $claim ? Codec::time(new \DateTimeImmutable()) : null,
+                        ':claim' => $claim,
                     ],
                 )->queryScalar();
                 foreach ($request->attempts as $position => $attempt) {
@@ -285,6 +285,8 @@ final class Repository implements D\History\RepositoryInterface
                 return !$gateways || $sibling ? Outcome::Unmatched : Outcome::Conflict;
             }
             if ($ref->gatewayId !== null && $client['gateway_id'] !== $ref->gatewayId) {
+                // Like MemoryRepository, recover only previously unseen IDs. A wire batch
+                // can carry unrelated gateway IDs, even when both recipients are known.
                 $status = Codec::item($client)->result->status;
                 if (
                     $client['gateway_id'] !== null || $gateways

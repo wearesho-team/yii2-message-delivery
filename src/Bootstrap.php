@@ -24,11 +24,12 @@ class Bootstrap extends base\BaseObject implements base\BootstrapInterface
 
     public function configureContainer(di\Container $container): void
     {
+        if (!$container->has(Repository::class)) {
+            // Both the queue and synchronous history must use the application writer.
+            $container->setSingleton(Repository::class, static fn() => new Repository(\Yii::$app->db));
+        }
         if (!$container->has(D\History\RepositoryInterface::class)) {
-            // The container would otherwise auto-create a bare Connection for the optional argument.
-            $definition = $this->repository === Repository::class
-                ? static fn() => new Repository(\Yii::$app->db) : $this->repository;
-            $container->setSingleton(D\History\RepositoryInterface::class, $definition);
+            $container->setSingleton(D\History\RepositoryInterface::class, $this->repository);
         }
         if ($this->service !== null && !$container->has(D\ServiceInterface::class)) {
             $container->setSingleton(D\ServiceInterface::class, $this->service);
