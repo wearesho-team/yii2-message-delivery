@@ -4,130 +4,69 @@ declare(strict_types=1);
 
 namespace Wearesho\Delivery\Yii2\Queue;
 
-use Wearesho\Delivery;
-use Wearesho\Delivery\BalanceInterface;
-use yii\base;
-use yii\di;
-use yii\queue\Queue;
+use Horat1us\Yii\Queue\Dispatcher;
+use Wearesho\Delivery as D;
+use Wearesho\Delivery\Request;
+use Wearesho\Delivery\Yii2\Registry;
+use Wearesho\Delivery\Yii2\Repository;
 
-class Service extends base\BaseObject implements Delivery\ServiceInterface
+final readonly class Service
 {
-    public const NAME = 'yii2.queue';
+    public function __construct(
+        private Repository $repository,
+        private Registry $registry,
+        private Dispatcher $dispatcher,
+    ) {
+    }
 
-    /** @var string|array|Queue */
-    public Queue|array|string $queue = 'queue';
-
-    /** @var array Delivery\ServiceInterface configuration */
-    public array $service;
-
-    /** @var array Delivery\History\RepositoryInterface configuration */
-    public array $repository = [
-        'class' => Delivery\History\RepositoryInterface::class,
-    ];
-
-    /**
-     * @throws base\InvalidConfigException
-     */
-    public function init(): void
+    /** Return the durable work ID. The worker records actual provider outcomes. */
+    public function enqueue(Request $request): int
     {
-        parent::init();
+        $this->registry->get($request->scope)->validate($request);
+        $id = $this->repository->reserve($request);
+        $this->dispatcher->push(new Job($id), $this->repository->db);
+        return $id;
+    }
 
-        // @codeCoverageIgnoreStart
-        if (!class_exists(Queue::class)) {
-            throw new base\InvalidConfigException(
-                "You have to install yiisoft/yii2-queue before use " . static::class
-            );
+    /** @return list<D\DispatchResult> Admission snapshots in input order. */
+    public function dispatch(D\Scope $scope, iterable $messages): array
+    {
+        $adapter = $this->registry->get($scope);
+        if (!$adapter instanceof D\RequestPlannerInterface) {
+            throw new \LogicException('This adapter requires explicit wire requests');
         }
-        // @codeCoverageIgnoreEnd
-
-        $this->queue = di\Instance::ensure($this->queue, Queue::class);
-
-        if (empty($this->service)) {
-            throw new base\InvalidConfigException(
-                "You must configure service as array before usage"
-            );
+        $plan = D\Plan::prepare($adapter, $messages);
+        if (!$plan->requests) {
+            return [];
         }
-
-        if (empty($this->repository)) {
-            throw new base\InvalidConfigException(
-                "You must configure repository as array before usage"
-            );
-        }
-    }
-
-    public function name(): string
-    {
-        return static::NAME;
-    }
-
-    public function balance(): BalanceInterface
-    {
-        return $this->getSyncService()->balance();
-    }
-
-    /**
-     * @param Delivery\MessageInterface $message
-     * @throws base\InvalidConfigException
-     */
-    public function send(Delivery\MessageInterface $message): Delivery\ResultInterface
-    {
-        if (Delivery\Options::get($message, Options::SYNC) === true) {
-            return $this->sendSync($message);
-        }
-
-        di\Instance::ensure($this->service, Delivery\ServiceInterface::class);
-
-        $job = new Delivery\Yii2\Queue\Job();
-
-        $job->service = $this->service;
-        $job->repository = $this->repository;
-        $job->item = new Item(
-            message: $rawMessage = new Delivery\Message(
-                text: $message->getText(),
-                recipient: $message->getRecipient(),
-                options: $message->getOptions()
-            ),
-            jobId: $jobId = uniqid('', true),
-        );
-
-        $this->queue->push($job);
-
-        $result = new Delivery\Result(
-            $jobId,
-            $rawMessage,
-            Delivery\Result\Status::Queued
-        );
-
-        $this->getRepository()->add($this->name(), $result);
-
-        return $result;
-    }
-
-    private function sendSync(Delivery\MessageInterface $message): Delivery\ResultInterface
-    {
-        return $this->getSyncService()->send($message);
-    }
-
-    private function getSyncService(): Delivery\ServiceInterface
-    {
-        /** @var Delivery\ServiceInterface $baseService */
-        $baseService = di\Instance::ensure($this->service, Delivery\ServiceInterface::class);
-        /** @var Delivery\History\RepositoryInterface $repository */
-        $repository = di\Instance::ensure($this->repository, Delivery\History\RepositoryInterface::class);
-
-        return new Delivery\History\Service(
-            baseService: Delivery\Batch\Service::wrap($baseService),
-            repository: $repository,
+        $db = $this->repository->db;
+        $db->transaction(function () use ($db, $plan) {
+            $ids = [];
+            foreach ($plan->requests as $request) {
+                $ids[] = $this->repository->reserve($request);
+            }
+            foreach ($ids as $id) {
+                $this->dispatcher->push(new Job($id), $db);
+            }
+        });
+        return array_map(
+            static fn(string $id) => new D\DispatchResult($id, D\Status::Queued),
+            $plan->attemptIds,
         );
     }
 
-    private function getRepository(): Delivery\History\RepositoryInterface
+    public function run(int $id): void
     {
-        /** @var Delivery\History\RepositoryInterface $repository */
-        $repository = di\Instance::ensure(
-            $this->repository,
-            Delivery\History\RepositoryInterface::class
-        );
-        return $repository;
+        $this->repository->submitReady($id, $this->registry);
+    }
+
+    /** Publish one page of ready work again. Resume with the last returned ID. */
+    public function republish(int $after = 0, int $limit = 100): array
+    {
+        $ids = $this->repository->ready($after, $limit);
+        foreach ($ids as $id) {
+            $this->dispatcher->push(new Job($id), $this->repository->db);
+        }
+        return $ids;
     }
 }
